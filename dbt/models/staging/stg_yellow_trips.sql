@@ -79,21 +79,22 @@ enriched as (
     select
         *,
         -- Duração em minutos: base para velocidade e para o filtro de outliers.
-        -- O cast para numeric é obrigatório: no Postgres não existe round(double, int).
+        -- epoch_seconds vira extract(epoch ...) no Postgres e datediff no Snowflake.
+        -- O cast para decimal(18,4) é o mínimo comum aos dois para round(x, 2).
         round(
-            (extract(epoch from (dropoff_at - pickup_at)) / 60.0)::numeric,
+            ({{ epoch_seconds('pickup_at', 'dropoff_at') }} / 60.0)::decimal(18,4),
             2
         ) as trip_duration_min,
         -- nullif evita divisão por zero em corridas com duração ~0.
         round(
             (
                 trip_distance
-                / nullif(extract(epoch from (dropoff_at - pickup_at)) / 3600.0, 0)
-            )::numeric,
+                / nullif({{ epoch_seconds('pickup_at', 'dropoff_at') }} / 3600.0, 0)
+            )::decimal(18,4),
             2
         ) as speed_mph,
         -- Gorjeta como fração da tarifa (não do total: taxas não recebem gorjeta).
-        round((tip_amount / nullif(fare_amount, 0))::numeric, 4) as tip_pct
+        round((tip_amount / nullif(fare_amount, 0))::decimal(18,4), 4) as tip_pct
 
     from deduplicated
     where _row_number = 1

@@ -1,0 +1,14 @@
+# Alvo Snowflake. Venv separado (.venv-snowflake) para não instalar o driver
+# snowflake-connector-python no CI, que roda apenas o Postgres.
+# Mesma versão de dbt-core do requirements.txt: os modelos e o dbt_project.yml
+# são os mesmos, só muda o adapter (dialeto e conexão).
+dbt-core==1.8.2
+dbt-snowflake==1.8.4
+snowflake-connector-python[pandas]==3.12.4
+# O connector 3.12.4 aceita qualquer pyOpenSSL >= 16; o resolver instala 22.0.0,
+# que quebra com cryptography >= 42 (`X509_V_FLAG_NOTIFY_POLICY` removido).
+# Sem estes dois pins o dbt debug morre no import do driver.
+pyopenssl==26.5.1
+cryptography==51.0.1
+pandas==2.2.3
+pyarrow==18.1.0

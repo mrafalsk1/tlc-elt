@@ -110,10 +110,41 @@ tips. Read the number as *"tips are only observable for card payments"* — repo
 
 ![Average tip by payment method](data/graficos/tip_by_payment_method.png)
 
+## Snowflake target (optional)
+
+The same models, seed and 48 data tests also run on Snowflake; the `make snowflake-*` targets
+add that path without touching the Postgres default or the CI (still Postgres-only). Measured
+on 2026-12-24 on a trial account (AWS `us-east-1`, warehouse `X-Small`, `auto_suspend = 60 s`,
+key-pair authentication):
+
+| Step | Measured |
+|---|---|
+| `make snowflake-setup` | database `TLC`, schemas `RAW`/`STAGING`/`INTERMEDIATE`/`MARTS`, stage `RAW.LANDING`, warehouse `TLC_WH` |
+| `make snowflake-load` | 2,964,624 rows of `yellow_tripdata_2024-01.parquet` (49.96 MB) via PUT + COPY INTO; 265 zone rows |
+| `make snowflake-dbt` | 58/58 nodes (9 models + seed + 48 tests) green; 37 s on a full refresh |
+| `make snowflake-lab LAB=cost` | `TLC_WH` 0.3291 credits (US$ 0.99 at US$ 3.00/credit); whole account 0.4908 credits = US$ 1.47 → US$ 0.50 per million trips |
+
+The native layer (`scripts/snowflake_lab.py`, outside dbt and CI) exercises what Postgres
+does not have:
+
+- **cdc** — stream on `fct_trips` plus a task: a real flip of 141,060 `is_valid_trip` rows
+  (reverted afterwards; a no-op UPDATE is not recorded by Snowflake streams) produced
+  282,120 `DELETE`+`INSERT` stream rows the task wrote into `OPS.TRIPS_CHANGES`.
+- **time-travel** — zero-copy clone (6,832 rows), `DELETE` of 221 daily rows and restore from
+  `BEFORE (STATEMENT => <query_id>)` back to 6,832.
+- **dynamic-table** — `DT_DEMAND_DAILY` (202 rows, `target_lag = '1 hour'`), initial refresh
+  in 1.8 s.
+- **cluster** — cluster key on `pickup_zone_id`; average depth stayed at 8.00 right after
+  (reclustering is asynchronous), so the drop is not claimed yet.
+- **governance** — masking policy, row access policy and tag: not available on the trial
+  edition (`000002 Unsupported feature 'MASKING POLICY'`; Enterprise feature).
+- **cost** — credits and US$ per million trips read from `ACCOUNT_USAGE`, not estimated.
+
 ## Design decisions and trade-offs
 
-- **Postgres instead of Snowflake.** Zero cost and the dbt project stays portable: the
-  adapter is the only thing that changes.
+- **Postgres as the default runtime; Snowflake as an optional target.** Zero cost
+  locally, and the dbt project stays portable — the adapter is the only thing that
+  changes (see [Snowflake target](#snowflake-target-optional)).
 - **`COPY ... FROM STDIN` instead of `to_sql`.** 3M rows load in ~50 seconds; row-by-row
   INSERT would take tens of minutes.
 - **Idempotency by `delete+insert` on `_source_file` / `trip_id`.** The source has no trip
@@ -268,6 +299,8 @@ applied** — `terraform fmt -check` and `terraform validate` run in CI, so noth
 - **Cash tips are unobservable**, so any tipping metric covers card payments only.
 - **2024 data only.** The Airflow DAG is monthly, but the seed loads three months.
 - **Single-node Postgres.** 3 GB fact table; a warehouse would be the production answer.
+- **Snowflake target is optional and not in CI.** It is measured on a trial X-Small
+  warehouse with 2024-01 only; the automated build still runs on Postgres.
 
 ## Next steps
 

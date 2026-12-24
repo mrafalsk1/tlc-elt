@@ -1,6 +1,6 @@
 # Atalhos do projeto. No Windows, use Git Bash ou WSL — ou copie os comandos crus no README.
 
-.PHONY: validate check-env lint test test-dbt db-bootstrap-ci build-check quality tf-fmt tf-validate up down restart logs psql seed dbt clean
+.PHONY: validate check-env lint test test-dbt db-bootstrap-ci build-check quality tf-fmt tf-validate up down restart logs psql seed dbt clean snowflake-venv snowflake-setup snowflake-load snowflake-debug snowflake-dbt snowflake-lab
 
 # Conexão do Postgres de validação (mesmos defaults do CI e do serviço postgres:16).
 CI_PGHOST ?= localhost
@@ -46,6 +46,32 @@ db-bootstrap-ci:
 
 build-check:
 	cd dbt && dbt build --profiles-dir . --target ci
+
+# Snowflake (alvo de nuvem). Venv separado porque o driver não entra no CI, que
+# roda só Postgres. Credenciais em SNOWFLAKE_* (veja .env.example).
+SNOWFLAKE_PY ?= .venv-snowflake/bin/python
+SNOWFLAKE_DBT ?= .venv-snowflake/bin/dbt
+
+snowflake-venv:
+	uv venv .venv-snowflake --python 3.12
+	uv pip install --python $(SNOWFLAKE_PY) -r requirements-snowflake.txt
+
+snowflake-setup:
+	$(SNOWFLAKE_PY) scripts/snowflake_load.py setup
+
+snowflake-load:
+	$(SNOWFLAKE_PY) scripts/snowflake_load.py load --months 2024-01
+	$(SNOWFLAKE_PY) scripts/snowflake_load.py load-zones
+
+snowflake-debug:
+	cd dbt && ../$(SNOWFLAKE_DBT) debug --profiles-dir . --target snowflake
+
+snowflake-dbt:
+	cd dbt && ../$(SNOWFLAKE_DBT) build --profiles-dir . --target snowflake
+
+# Um lab nativo por vez: `make snowflake-lab LAB=cost` (lista em scripts/snowflake_lab.py).
+snowflake-lab:
+	$(SNOWFLAKE_PY) scripts/snowflake_lab.py $(LAB)
 
 # Terraform (infra/terraform): so fmt + validate. Sem credencial da AWS e sem apply.
 # `terraform fmt` recusa arquivos fora de *.tf/*.tfvars, entao terraform.tfvars.example e conferido na mao.

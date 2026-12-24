@@ -40,10 +40,10 @@ select
     payment_method,
     tip_bucket,
     count(*)                            as trips,
-    round(avg(tip_pct)::numeric, 4)     as avg_tip_pct,
-    round(sum(tip_amount)::numeric, 2)  as total_tips,
-    round(avg(total_amount)::numeric, 2) as avg_ticket,
-    round(sum(fare_amount)::numeric, 2) as total_fare
+    round(avg(tip_pct)::decimal(18,4), 4)     as avg_tip_pct,
+    round(sum(tip_amount)::decimal(18,4), 2)  as total_tips,
+    round(avg(total_amount)::decimal(18,4), 2) as avg_ticket,
+    round(sum(fare_amount)::decimal(18,4), 2) as total_fare
 from base
 group by 1, 2
 order by 1, 2
