@@ -31,10 +31,10 @@ select
     md5(
         concat_ws(
             '|',
-            vendor_id::text,
-            pickup_at::text,
-            dropoff_at::text,
-            total_amount::text
+            {{ to_text('vendor_id') }},
+            {{ to_text('pickup_at') }},
+            {{ to_text('dropoff_at') }},
+            {{ to_text('total_amount') }}
         )
     ) as trip_id,
     *

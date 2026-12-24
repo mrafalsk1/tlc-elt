@@ -83,3 +83,30 @@
 - Dependencias: networkx==3.7 (grafo) e scipy==1.18.1 (pagerank do networkx exige scipy). Ambas em `requirements.txt`, porque o teste unitario roda no `make validate`.
 - CI passou a usar Python 3.12 em 2026-11-24: scipy 1.18 e networkx 3.7 exigem >=3.12, e o container do Airflow ja roda 3.12.9 — assim CI, container e venv local usam a mesma versao. Antes o CI estava em 3.11.
 - Medido em 2026-11-24: 20.338 linhas de features diarias (261 zonas), 262 zonas e 37.255 arestas no grafo (9.554.778 viagens), script em 2,7 s.
+
+## D-14: Alvo Snowflake no mesmo projeto dbt
+- `dbt/profiles.yml` ganhou o output `snowflake`; credenciais so por `SNOWFLAKE_*` no ambiente. Modelos, testes e o seed sao os mesmos do Postgres: nao existe copia paralela de SQL por banco.
+- O que nao era portavel virou macro de dispatch (`dbt/macros/cross_db.sql`): `epoch_seconds` (`extract(epoch ...)` vs `datediff`), `regex_extract` (`substring(x from ...)` vs `regexp_substr`) e `to_text` (`cast as text` vs `to_varchar`).
+- Arredondamento: `round(x::numeric, 2)` nao e portavel. No Postgres `round` nao aceita double; no Snowflake `::numeric` sem precisao e NUMBER(38,0) e arredondaria a media para inteiro. Os modelos usam `::decimal(18,4)`, valido nos dois.
+- Carga: `scripts/snowflake_load.py` faz PUT do Parquet em stage interno e `COPY INTO` com mapeamento explicito (`$1:"VendorID"` -> `vendorid`). `dbt seed` nao serve para o dado real: seed e dado ficticio, e o objetivo e provar a mesma fonte.
+- Colunas monetarias viram NUMBER(12,2) na raw: o teste de reconciliacao soma esses valores e precisa de escala fixa, nao de double.
+- Driver em venv separado (`.venv-snowflake`, `requirements-snowflake.txt`) porque o CI continua rodando so Postgres. `pyOpenSSL`/`cryptography` ficam pinados: o resolver instalava pyOpenSSL 22, que quebra com cryptography >= 42 (`X509_V_FLAG_NOTIFY_POLICY`).
+- Motivo: demonstrar o mesmo pipeline num warehouse de nuvem sem reescrever a logica. O custo de warehouse e limitado por X-Small com `auto_suspend = 60`, criado pelo proprio `setup`.
+- Camada nativa (`scripts/snowflake_lab.py`), fora do dbt e do CI, para recursos que nao existem no Postgres:
+  - `cluster`: cluster key em `marts.fct_trips` e medicao de profundidade/particoes antes e depois;
+  - `cdc`: stream na fato + task com `WHEN SYSTEM$STREAM_HAS_DATA` (a task fica suspensa; o run manual e `EXECUTE TASK`);
+  - `time-travel`: clone zero-copy e restauracao por `BEFORE (STATEMENT => <query_id>)`, sem copia de dados;
+  - `dynamic-table`: `dt_demand_daily` com `target_lag = '1 hour'`, declarativo em vez de agendado;
+  - `governance`: masking policy em `total_amount`, row access policy por borough e tag `data_domain`, comparando o que cada role enxerga (nao roda no trial: masking/row access policy sao Enterprise);
+  - `cost`: creditos e US$ por milhao de corridas lidos de `ACCOUNT_USAGE`, nao estimados.
+  - Os objetos vivem em `OPS` e `SECURE` para nao interferir nas camadas raw/staging/intermediate/marts que o dbt gerencia.
+- Autenticacao por chave (RSA 2048) em vez de senha: `profiles.yml` le `SNOWFLAKE_PRIVATE_KEY_PATH` e `snowflake_load.py` usa `private_key_file`; `SNOWFLAKE_PASSWORD` continua como fallback. A chave publica fica no usuario (`ALTER USER ... SET RSA_PUBLIC_KEY='<base64>'` ou `RSA_PUBLIC_KEY_FP`); a privada fica em `.snowflake_keys/` (600, fora do Git).
+- `SNOWFLAKE_USER` e o `LOGIN_NAME`, nao o `CURRENT_USER()`: no trial o login e o e-mail da conta (`...@hotmail.com`). O connector assina o JWT com o usuario em MAIUSCULAS e o Snowflake responde `394300 JWT_TOKEN_INVALID_USER_IN_ISSUER` se nao for o login_name; `SYSTEM$GET_LOGIN_FAILURE_DETAILS('<uuid>')` (ACCOUNTADMIN) diz o codigo real.
+- Tabelas do dbt nascem `transient` (dbt-snowflake): clone zero-copy de transient so vira transient (`create or replace transient table ... clone ...`); `time-travel` corrigido assim.
+- Parquet `timestamp[us]` chega ao `$1` do COPY como epoch numerico na unidade do arquivo; `::TIMESTAMP_NTZ` le como SEGUNDOS (ano 54 milhoes). `copy_sql` usa `TO_TIMESTAMP_NTZ(valor, escala)` com a escala vinda de `field.type.unit` (`_TS_SCALE`).
+- Literal SQL do Snowflake trata `\` como escape: `'(\d{4}-\d{2})'` chega ao regex como `(d{4}-d{2})` e `regexp_substr` devolve NULL. O padrao virou `([0-9]{4}-[0-9]{2})`, valido nos dois bancos (o macro `regex_extract` ficou).
+- Snowflake nao aceita a clausula `window w7 as (...)` do Postgres: `features_daily_zone` repete a janela inline nos tres agregados.
+- Stream do Snowflake nao grava UPDATE no-op (`set col = col` rende 0 linhas): o lab `cdc` faz flip real do `is_valid_trip` e desfaz no finally; `SYSTEM$STREAM_HAS_DATA` exige o nome do stream como string; `as rows` e palavra reservada (alias virou `linhas`).
+- `COPY INTO` devolve `file, status, rows_parsed, rows_loaded, error_limit, errors_seen, first_error...`: o script lia `error_limit` como erros (imprimia "erros 1" com a carga perfeita).
+- Edicao do trial nao tem masking/row access policy (`000002 Unsupported feature 'MASKING POLICY'`, Enterprise): `governance` fica documentado e nao roda; `cost`, `cluster`, `cdc`, `time-travel` e `dynamic-table` rodam.
+- Depois de recarregar o raw com dado corrigido, o build precisa de `--full-refresh`: o incremental `delete+insert` por `trip_id` deixa as linhas antigas quando o hash muda.

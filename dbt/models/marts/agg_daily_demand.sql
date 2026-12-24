@@ -34,9 +34,11 @@ select
     pickup_borough,
     is_airport_trip,
     trips,
-    round(revenue::numeric, 2)          as revenue,
-    round(avg_ticket::numeric, 2)       as avg_ticket,
-    round(avg_distance_miles::numeric, 2) as avg_distance_miles,
-    round(avg_duration_min::numeric, 2) as avg_duration_min,
-    round(avg_speed_mph::numeric, 2)    as avg_speed_mph
+    -- decimal(18,4) em vez de numeric: no Snowflake `::numeric` sem precisão é
+    -- NUMBER(38,0) e arredondaria o valor para inteiro.
+    round(revenue::decimal(18,4), 2)          as revenue,
+    round(avg_ticket::decimal(18,4), 2)       as avg_ticket,
+    round(avg_distance_miles::decimal(18,4), 2) as avg_distance_miles,
+    round(avg_duration_min::decimal(18,4), 2) as avg_duration_min,
+    round(avg_speed_mph::decimal(18,4), 2)    as avg_speed_mph
 from daily

@@ -97,3 +97,75 @@ Filtrar só falhas críticas (requer `jq`):
 ```bash
 jq -c 'select(.severity == "critical")' data/alerts/alerts.jsonl
 ```
+
+## (h) Alvo Snowflake (opcional)
+
+Existe para provar o mesmo pipeline num warehouse de nuvem; a operação normal continua no
+Postgres. Nenhum passo abaixo entra no CI.
+
+1. Trial com warehouse **X-Small** e `auto_suspend = 60 s`. Exportar as variáveis da sessão
+   (elas não entram no `make` por padrão):
+
+   ```bash
+   set -a; . ./.env; set +a   # depois de preencher SNOWFLAKE_* em .env
+   ```
+
+   Credenciais em `.env` (não versionado):
+
+   | Variável | Valor |
+   |---|---|
+   | `SNOWFLAKE_ACCOUNT` | `ORG-CONTA` (ex.: `EICWRJS-ZQC10442`, AWS `us-east-1`) |
+   | `SNOWFLAKE_USER` | o **`LOGIN_NAME`** (`SHOW USERS`; no trial é o e-mail da conta — não é o `CURRENT_USER()`) |
+   | `SNOWFLAKE_PRIVATE_KEY_PATH` | caminho da chave privada PKCS#8 (recomendado) — ou `SNOWFLAKE_PASSWORD` como fallback |
+   | `SNOWFLAKE_ROLE` | `ACCOUNTADMIN` (o `setup` cria warehouse/database/schema/stage) |
+   | `SNOWFLAKE_WAREHOUSE` / `SNOWFLAKE_DATABASE` | `TLC_WH` / `TLC` (criados pelo `setup`) |
+
+   Autenticação por chave (dispensa a senha):
+
+   ```bash
+   mkdir -p .snowflake_keys && chmod 700 .snowflake_keys
+   openssl genrsa 2048 | openssl pkcs8 -topk8 -inform PEM -out .snowflake_keys/tlc_rsa_key.p8 -nocrypt
+   openssl rsa -in .snowflake_keys/tlc_rsa_key.p8 -pubout -out .snowflake_keys/tlc_rsa_key.pub
+   grep -v -- '-----' .snowflake_keys/tlc_rsa_key.pub | tr -d '\n'   # base64 para o worksheet
+   ```
+
+   No worksheet, uma vez: `ALTER USER <login_name> SET RSA_PUBLIC_KEY='<base64>';` (ou
+   `RSA_PUBLIC_KEY_FP` / `RSA_PUBLIC_KEY_2_FP` se já houver chave). `.snowflake_keys/` está
+   no `.gitignore`.
+
+2. `make snowflake-venv` — cria `.venv-snowflake` a partir de `requirements-snowflake.txt`
+   (driver separado, para o CI não carregar o conector).
+3. `make snowflake-setup` — database, schemas `RAW`/`STAGING`/`INTERMEDIATE`/`MARTS`, stage
+   `LANDING` e as tabelas de raw.
+4. `make snowflake-load` — `PUT` + `COPY INTO` de 2024-01 e do lookup de zonas, reaproveitando
+   os arquivos de `data/raw` que o Postgres usa.
+5. `make snowflake-debug` e `make snowflake-dbt` — conexão e `dbt build` contra o Snowflake.
+6. `make snowflake-lab LAB=<nome>` — experimentos nativos, um por vez:
+
+   | Lab | O que faz |
+   |---|---|
+   | `cost` | créditos e US$ por milhão de corridas, consultas que mais leram bytes (ACCOUNT_USAGE) |
+   | `cluster` | cluster key em `marts.fct_trips` e a queda de profundidade/partições lidas |
+   | `cdc` | stream na fato + task que consome o stream (`EXECUTE TASK`; a task fica suspensa) |
+   | `time-travel` | clone zero-copy, `DELETE` e restauração via `BEFORE (STATEMENT => ...)` |
+   | `dynamic-table` | `dt_demand_daily` com `target_lag = '1 hour'` |
+   | `governance` | masking policy + row access policy + tag, comparando ACCOUNTADMIN e `TLC_ANALYST` (Enterprise; no trial: `Unsupported feature 'MASKING POLICY'`) |
+
+Se o `dbt debug` falhar no import do driver com `X509_V_FLAG_NOTIFY_POLICY`, o venv foi criado
+sem os pins de `pyOpenSSL`/`cryptography`: rode `make snowflake-venv` de novo.
+
+
+Diagnóstico de conexão e de dado:
+
+- `JWT token is invalid` (250001): como ACCOUNTADMIN, rode
+  `SELECT SYSTEM$GET_LOGIN_FAILURE_DETAILS('<uuid do erro>')`. Códigos vistos:
+  `394300` = usuário do `iss` não existe → `SNOWFLAKE_USER` tem que ser o `LOGIN_NAME`;
+  `394304` = fingerprint não bate com o `RSA_PUBLIC_KEY_FP`; `394306` = a chave privada não
+  casa com a pública; `394307` = conta do token diferente da URL.
+- `governance` neste trial: `000002 Unsupported feature 'MASKING POLICY'` (masking e row
+  access policy são Enterprise). Os demais labs rodam.
+- Depois de recarregar o raw (ex.: correção de timestamp), rode o build com
+  `--full-refresh`: o incremental `delete+insert` por `trip_id` deixa as linhas antigas
+  quando o hash muda.
+- `COPY INTO` imprime `erros 0` numa carga perfeita; `erros_seen` é o 6º campo do resultado
+  (`error_limit` é o 5º).

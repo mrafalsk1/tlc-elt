@@ -35,3 +35,22 @@ tlc:
       dbname: warehouse
       schema: ci
       threads: 4
+
+    # Alvo de nuvem. Credenciais só por ambiente (SNOWFLAKE_*), nada de senha no
+    # repositório. Os defaults vazios existem para que os outros alvos continuem
+    # renderizando sem exigir as variáveis — se este for o alvo, o dbt debug acusa
+    # o campo faltando.
+    snowflake:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT', '') }}"
+      user: "{{ env_var('SNOWFLAKE_USER', '') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD', '') }}"
+      private_key_path: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') }}"
+      role: "{{ env_var('SNOWFLAKE_ROLE', 'ACCOUNTADMIN') }}"
+      warehouse: "{{ env_var('SNOWFLAKE_WAREHOUSE', 'TLC_WH') }}"
+      database: "{{ env_var('SNOWFLAKE_DATABASE', 'TLC') }}"
+      # Mesmo schema do Postgres para o seed (zone_graph_features) cair em staging.
+      schema: "{{ env_var('SNOWFLAKE_SCHEMA', 'STAGING') }}"
+      threads: 4
+      # Aparece no query history: separa o custo deste projeto de qualquer outra query.
+      query_tag: "tlc-dbt"

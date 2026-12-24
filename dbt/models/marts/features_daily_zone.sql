@@ -3,6 +3,8 @@
 -- Features de ML no grão dia × zona de embarque (uma linha por zone_id + trip_date).
 -- Fonte: agg_daily_demand, que já filtra is_valid_trip. As janelas de 7 dias
 -- incluem o próprio dia (rows 6 preceding) e não atravessam zonas.
+-- A cláusula `window w7 as (...)` do Postgres não existe no Snowflake; a janela
+-- é repetida inline nos três agregados (válido nos dois dialetos).
 
 with daily as (
 
@@ -31,18 +33,22 @@ features as (
         avg_duration_min,
         avg_speed_mph,
         coalesce(is_airport, false)              as is_airport_zone,
-        sum(trips) over w7                       as trips_7d_rolling,
-        round(sum(revenue) over w7, 2)           as revenue_7d_rolling,
-        round(avg(trips) over w7, 2)             as trips_7d_avg,
+        sum(trips) over (
+            partition by zone_id order by trip_date
+            rows between 6 preceding and current row
+        )                                        as trips_7d_rolling,
+        round(sum(revenue) over (
+            partition by zone_id order by trip_date
+            rows between 6 preceding and current row
+        ), 2)                                    as revenue_7d_rolling,
+        round(avg(trips) over (
+            partition by zone_id order by trip_date
+            rows between 6 preceding and current row
+        ), 2)                                    as trips_7d_avg,
         lag(trips) over (
             partition by zone_id order by trip_date
         )                                        as trips_prev_day
     from daily
-    window w7 as (
-        partition by zone_id
-        order by trip_date
-        rows between 6 preceding and current row
-    )
 
 )
 

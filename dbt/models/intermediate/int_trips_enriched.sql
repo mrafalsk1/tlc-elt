@@ -56,7 +56,7 @@ flagged as (
         *,
         -- Mês esperado, derivado do nome do arquivo de origem (…_2024-01.parquet).
         -- Assim o flag continua correto se o backfill cobrir outros meses.
-        to_date(substring(_source_file from '(\d{4}-\d{2})') || '-01', 'YYYY-MM-DD') as source_month,
+        to_date({{ regex_extract('_source_file', '([0-9]{4}-[0-9]{2})') }} || '-01', 'YYYY-MM-DD') as source_month,
         (trip_distance = 0)                                                as has_zero_distance,
         (trip_duration_min > 360)                                          as is_long_trip,
         (speed_mph > 60)                                                   as is_fast_trip
